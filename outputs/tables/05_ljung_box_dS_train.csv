@@ -1,0 +1,4 @@
+serie,lag,estadistico,p_valor,conclusion
+ΔS_t (train),5,5.941774240505787,0.31192583882781616,sin autocorrelación
+ΔS_t (train),10,9.092859648385971,0.5233141545517525,sin autocorrelación
+ΔS_t (train),20,24.32715581342701,0.2283933815475873,sin autocorrelación

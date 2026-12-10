@@ -1,0 +1,11 @@
+serie,lag,estadistico,p_valor,conclusion
+"residuos ARIMA(0,1,0)",5,5.93332349970908,0.31276100338794577,sin autocorrelación
+"residuos ARIMA(0,1,0)",10,9.162065050684731,0.5167952911378835,sin autocorrelación
+"residuos ARIMA(0,1,0)",20,24.16523351133451,0.2352489315404212,sin autocorrelación
+"residuos ARIMA(0,1,0)",-,5883.29791140876,0.0,"Jarque-Bera: no normal (asimetría -0.96, curtosis 11.7)"
+"residuos ARIMA(0,1,0)",10,57.445826816657856,1.0990751725837212e-08,ARCH-LM: heterocedasticidad condicional
+"residuos ARIMA(1,0,0)",5,4.114368608011606,0.390748959020104,sin autocorrelación
+"residuos ARIMA(1,0,0)",10,7.094528316403968,0.627278180024367,sin autocorrelación
+"residuos ARIMA(1,0,0)",20,21.23755372725967,0.3238244942444337,sin autocorrelación
+"residuos ARIMA(1,0,0)",-,5976.454553257245,0.0,"Jarque-Bera: no normal (asimetría -0.98, curtosis 11.8)"
+"residuos ARIMA(1,0,0)",10,56.737279376849095,1.4932498251543938e-08,ARCH-LM: heterocedasticidad condicional

@@ -1,0 +1,3 @@
+ticker,filas_descargadas,duplicados_eliminados,nan_eliminados,precios_no_positivos,fechas_sin_contraparte,filas_alineadas,max_|ret_log|,AdjClose/Close min,AdjClose/Close max,desde,hasta
+AVGO,2742,0,0,0,0,2742,0.2221,0.7603,1.0,2016-01-04,2026-11-27
+MRVL,2742,0,0,0,0,2742,0.2816,0.9184,1.0,2016-01-04,2026-11-27

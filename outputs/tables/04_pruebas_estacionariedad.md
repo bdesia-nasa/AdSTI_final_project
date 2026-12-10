@@ -1,0 +1,18 @@
+| serie                                                  | prueba        | regresion   |   estadistico |   p_valor |   lags |    n |   crit_5% | conclusion                                 |
+|:-------------------------------------------------------|:--------------|:------------|--------------:|----------:|-------:|-----:|----------:|:-------------------------------------------|
+| ln_AVGO (train)                                        | ADF           | ct          |       -3.196  | 0.08516   |      9 | 1752 |    -3.413 | no estacionaria (no rechaza raíz unitaria) |
+| Δln_AVGO (train)                                       | ADF           | c           |      -14.97   | 1.214e-27 |      8 | 1752 |    -2.863 | estacionaria (rechaza raíz unitaria)       |
+| ln_MRVL (train)                                        | ADF           | ct          |       -1.313  | 0.8847    |      8 | 1753 |    -3.413 | no estacionaria (no rechaza raíz unitaria) |
+| Δln_MRVL (train)                                       | ADF           | c           |      -17.12   | 7.283e-30 |      7 | 1753 |    -2.863 | estacionaria (rechaza raíz unitaria)       |
+| ln AVGO ~ ln MRVL (train)                              | Engle-Granger | c           |       -2.231  | 0.4083    |    nan | 1762 |    -3.34  | no cointegradas                            |
+| S_t (train)                                            | ADF           | c           |       -2.229  | 0.1957    |      0 | 1761 |    -2.863 | no estacionaria (no rechaza raíz unitaria) |
+| S_t (train)                                            | KPSS          | c           |        0.4793 | 0.04633   |     26 | 1762 |     0.463 | no estacionaria (rechaza estacionariedad)  |
+| ΔS_t (train)                                           | ADF           | c           |      -43.35   | 0         |      0 | 1760 |    -2.863 | estacionaria (rechaza raíz unitaria)       |
+| S_t (valid)                                            | ADF           | c           |       -1.044  | 0.737     |      6 |  495 |    -2.867 | no estacionaria (no rechaza raíz unitaria) |
+| S_t (valid)                                            | KPSS          | c           |        3.686  | 0.01      |     12 |  502 |     0.463 | no estacionaria (rechaza estacionariedad)  |
+| ΔS_t (valid)                                           | ADF           | c           |       -8.629  | 5.824e-14 |      5 |  495 |    -2.867 | estacionaria (rechaza raíz unitaria)       |
+| S_t (test)                                             | ADF           | c           |       -1.495  | 0.5362    |      2 |  475 |    -2.868 | no estacionaria (no rechaza raíz unitaria) |
+| S_t (test)                                             | KPSS          | c           |        1.2    | 0.01      |     12 |  478 |     0.463 | no estacionaria (rechaza estacionariedad)  |
+| ΔS_t (test)                                            | ADF           | c           |      -13.5    | 3.049e-25 |      1 |  475 |    -2.868 | estacionaria (rechaza raíz unitaria)       |
+| ln AVGO ~ ln MRVL (muestra completa, solo descriptivo) | Engle-Granger | c           |       -2.141  | 0.455     |    nan | 2742 |    -3.338 | no cointegradas                            |
+| S_t con β móvil (muestra completa)                     | ADF           | c           |       -3.244  | 0.01757   |      7 | 2482 |    -2.863 | estacionaria (rechaza raíz unitaria)       |

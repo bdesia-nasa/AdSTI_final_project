@@ -1,0 +1,13 @@
+# Entorno virtual
+/.venv/
+
+# Configuración local de Claude
+.claude/
+
+# Prompt inicial
+promt inicial.txt
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/

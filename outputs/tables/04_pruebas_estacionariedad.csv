@@ -1,0 +1,17 @@
+serie,prueba,regresion,estadistico,p_valor,lags,n,crit_5%,conclusion
+ln_AVGO (train),ADF,ct,-3.1962105527631985,0.0851594453952591,9.0,1752,-3.41299888830847,no estacionaria (no rechaza raíz unitaria)
+Δln_AVGO (train),ADF,c,-14.96755711334123,1.2136394423062491e-27,8.0,1752,-2.8631911014332876,estacionaria (rechaza raíz unitaria)
+ln_MRVL (train),ADF,ct,-1.3127139201889528,0.884748667139756,8.0,1753,-3.412997455423537,no estacionaria (no rechaza raíz unitaria)
+Δln_MRVL (train),ADF,c,-17.1185524918705,7.28315711669447e-30,7.0,1753,-2.8631901587664874,estacionaria (rechaza raíz unitaria)
+ln AVGO ~ ln MRVL (train),Engle-Granger,c,-2.231182634685755,0.4083463800007181,,1762,-3.3396018764924036,no cointegradas
+S_t (train),ADF,c,-2.229416287455122,0.19574276467188279,0.0,1761,-2.8631826560063542,no estacionaria (no rechaza raíz unitaria)
+S_t (train),KPSS,c,0.4793061470344651,0.04632744436160696,26.0,1762,0.463,no estacionaria (rechaza estacionariedad)
+ΔS_t (train),ADF,c,-43.35144562306566,0.0,0.0,1760,-2.8631835901181564,estacionaria (rechaza raíz unitaria)
+S_t (valid),ADF,c,-1.0437661156699511,0.7369689683183274,6.0,495,-2.867396599893435,no estacionaria (no rechaza raíz unitaria)
+S_t (valid),KPSS,c,3.6856156661180073,0.01,12.0,502,0.463,no estacionaria (rechaza estacionariedad)
+ΔS_t (valid),ADF,c,-8.629010353769605,5.823964486151094e-14,5.0,495,-2.867396599893435,estacionaria (rechaza raíz unitaria)
+S_t (test),ADF,c,-1.4946290133379263,0.5361665962444171,2.0,475,-2.8676439813617147,no estacionaria (no rechaza raíz unitaria)
+S_t (test),KPSS,c,1.1996298622189743,0.01,12.0,478,0.463,no estacionaria (rechaza estacionariedad)
+ΔS_t (test),ADF,c,-13.495412791616271,3.048692532278133e-25,1.0,475,-2.8676439813617147,estacionaria (rechaza raíz unitaria)
+"ln AVGO ~ ln MRVL (muestra completa, solo descriptivo)",Engle-Granger,c,-2.140901810512761,0.4550149604878899,,2742,-3.338360058094675,no cointegradas
+S_t con β móvil (muestra completa),ADF,c,-3.24400029843948,0.01757492072031939,7.0,2482,-2.86270519435214,estacionaria (rechaza raíz unitaria)
