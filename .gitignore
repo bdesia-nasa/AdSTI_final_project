@@ -11,3 +11,6 @@ promt inicial.txt
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
+
+# Auditorías / revisiones
+/reviewers/
