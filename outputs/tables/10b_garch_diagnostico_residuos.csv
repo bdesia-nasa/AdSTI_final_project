@@ -1,0 +1,9 @@
+serie,lag,estadistico,p_valor,conclusion
+"η GARCH(1,1)-t",5,3.9712822302338457,0.5535579948317597,sin autocorrelación
+"η GARCH(1,1)-t",10,7.101700418991331,0.7158102000805195,sin autocorrelación
+"η GARCH(1,1)-t",20,18.675587506765954,0.5429941585226847,sin autocorrelación
+"η² GARCH(1,1)-t",5,1.7100006443625697,0.8876374475125428,sin autocorrelación
+"η² GARCH(1,1)-t",10,12.94518179555737,0.22675293855945872,sin autocorrelación
+"η² GARCH(1,1)-t",20,15.235185888010932,0.7627957308791327,sin autocorrelación
+"η GARCH(1,1)-t",-,7387.171460961872,0.0,"Jarque-Bera: no normal (asimetría -1.09, curtosis 12.8)"
+"η GARCH(1,1)-t",10,12.564214373195147,0.24906740414794679,ARCH-LM: sin efecto ARCH remanente

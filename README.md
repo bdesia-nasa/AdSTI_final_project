@@ -1,12 +1,12 @@
-# Spread logarítmico AVGO–MRVL: ARIMA, LightGBM y Monte Carlo frente a una caminata aleatoria
+# Spread logarítmico AVGO–MRVL: ARIMA, LightGBM, GARCH y Monte Carlo frente a una caminata aleatoria
 
 Trabajo final de **Análisis de Series de Tiempo I**, Especialización en Inteligencia Artificial (CEIA), FIUBA.
 Autor: Braian Desía (a1804). Docente: Camilo Argoty.
 
 ## Pregunta
 
-En el período *out-of-sample* 2025–2026, ¿un modelo lineal (ARIMA), un modelo no lineal tabular (LightGBM) y una
-simulación de Monte Carlo basada en residuos ARIMA pronostican el spread
+En el período *out-of-sample* 2025–2026, ¿un modelo lineal (ARIMA), un modelo no lineal tabular (LightGBM), un modelo
+de volatilidad condicional (GARCH) y simulaciones de Monte Carlo basadas en ellos pronostican el spread
 
 $$S_t = \ln P_{AVGO,t} - \beta \ln P_{MRVL,t}$$
 
@@ -19,6 +19,9 @@ aleatoria (RW)**?
   **no está cointegrado** y que el spread es I(1).
 - **Pronóstico puntual (test):** ni ARIMA ni LightGBM superan al RW a 1 ni a 5 días. El RMSE relativo al RW es ≈ 1,00
   y la prueba de Diebold-Mariano no es significativa. LightGBM incluso empeora (+0,8 % a h=1 y +4,3 % a h=5).
+- **GARCH(1,1) con innovaciones t:** elimina el efecto ARCH de los residuos y, con el mismo RMSE que el RW, sube la
+  cobertura de los IC 95 % en test de 0,83 a 0,91 (h=1) y de 0,78 a 0,85 (h=5). Lo mismo ocurre en los pares comparados donde la cobertura estaba por debajo del 95 %.
+  A 20 días su varianza vuelve demasiado rápido al nivel histórico, y FHS resulta mejor.
 - **Monte Carlo:** el *bootstrap* de residuos queda subdisperso (cobertura P5–P95 = 0,62 contra 0,90 nominal). Con
   *filtered historical simulation* (FHS), la cobertura sube a 0,87 y el CRPS mejora 6,8 % frente al MC nulo
   (DM, p = 0,012).
@@ -95,5 +98,5 @@ figuras y tablas en `outputs/`.
 - β y α se estiman solo con train y después se aplican fijos.
 - El z-score y las *features* usan ventanas que terminan en *t*. El β móvil usa `[t-252, t-1]`.
 - Los cortes cronológicos se fijaron antes de estimar cualquier parámetro. No hay *shuffle* en ninguna etapa.
-- Los parámetros ARIMA se estiman una sola vez por fase. Los pronósticos *out-of-sample* se obtienen filtrando la serie
-  con esos parámetros fijos.
+- Los parámetros ARIMA y GARCH se estiman una sola vez por fase. Los pronósticos *out-of-sample* se obtienen filtrando
+  la serie con esos parámetros fijos (Kalman para ARIMA, recursión de la varianza para GARCH).

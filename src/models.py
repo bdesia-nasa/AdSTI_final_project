@@ -1,5 +1,5 @@
 # Autor: Braian Desía (a1804) — Trabajo final, Análisis de Series de Tiempo I (CEIA-UBA)
-"""Modelos: ARIMA/ARMA, LightGBM, Monte Carlo (bootstrap de residuos) y Random Walk.
+"""Modelos: ARIMA/ARMA, LightGBM, GARCH(1,1), Monte Carlo y Random Walk.
 
 Convenciones
 ------------
@@ -13,6 +13,9 @@ Convenciones
 * Los pronósticos multi-paso y las trayectorias de Monte Carlo comparten la
   misma recursión ARMA (``_arma_recursion``): con *shocks* nulos da la media
   condicional; con *shocks* remuestreados de los residuos da trayectorias.
+* GARCH(1,1) modela la **varianza condicional** de ΔS (media constante). Sus
+  parámetros también se estiman una sola vez y la varianza fuera de muestra se
+  obtiene con la recursión GARCH con parámetros fijos (``GarchModel.filter``).
 """
 from __future__ import annotations
 
@@ -258,6 +261,167 @@ class RandomWalk:
         rng = np.random.default_rng(seed)
         pool = self.dS_fit if self.drift else self.dS_fit - self.dS_fit.mean()
         return s0 + np.cumsum(rng.choice(pool, size=(M, H), replace=True), axis=1)
+
+
+# =============================================================================
+# Modelo 4: GARCH(1,1) sobre ΔS (volatilidad condicional)
+# =============================================================================
+#   ΔS_t = μ + ε_t,   ε_t = σ_t η_t,   σ²_t = ω + α ε²_{t-1} + β σ²_{t-1}
+#   η_t ~ N(0, 1) o t de Student estandarizada (ν grados de libertad).
+GARCH_SCALE = 100.0          # arch optimiza mejor con ΔS en puntos porcentuales
+_DIST_LABEL = {"normal": "N", "t": "t"}
+
+
+def _fit_garch(y_pct: pd.Series, dist: str):
+    from arch import arch_model
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return arch_model(y_pct, mean="Constant", vol="GARCH", p=1, q=1, dist=dist,
+                          rescale=False).fit(disp="off")
+
+
+def garch_dist_search(s_fit: pd.Series, dists=C.GARCH_DISTS) -> tuple[pd.DataFrame, str]:
+    """Elige la distribución de las innovaciones por BIC en la muestra de ajuste
+    (mismo criterio que el orden ARIMA)."""
+    y = GARCH_SCALE * s_fit.diff().dropna()
+    rows = []
+    for dist in dists:
+        r = _fit_garch(y, dist)
+        rows.append({"modelo": f"GARCH(1,1)-{_DIST_LABEL[dist]}", "dist": dist,
+                     "AIC": r.aic, "BIC": r.bic, "loglik": r.loglikelihood,
+                     "converged": r.convergence_flag == 0})
+    tab = pd.DataFrame(rows).sort_values("BIC").reset_index(drop=True)
+    ok = tab[tab["converged"]]
+    return tab, str((ok if len(ok) else tab).iloc[0]["dist"])
+
+
+@dataclass
+class GarchModel:
+    dist: str = "t"
+    res: object = None
+    mu: float = np.nan
+    omega: float = np.nan
+    alpha: float = np.nan
+    beta: float = np.nan
+    nu: float = np.inf
+    sigma2_0: float = np.nan
+    std_resid: np.ndarray = field(default_factory=lambda: np.array([]))
+    fit_end: pd.Timestamp | None = None
+    converged: bool = True
+    # estado filtrado sobre la serie completa (parámetros fijos)
+    s_full: pd.Series | None = None
+    sigma2: pd.Series | None = None        # Var(ΔS_t | F_{t-1}), indexada por t
+    sigma2_next: pd.Series | None = None   # Var(ΔS_{t+1} | F_t), indexada por t
+
+    @property
+    def label(self) -> str:
+        return f"GARCH(1,1)-{_DIST_LABEL[self.dist]}"
+
+    @property
+    def persistence(self) -> float:
+        return self.alpha + self.beta
+
+    @property
+    def sigma2_uncond(self) -> float:
+        return self.omega / (1 - self.persistence) if self.persistence < 1 else np.inf
+
+    def fit(self, s_fit: pd.Series) -> "GarchModel":
+        y = GARCH_SCALE * s_fit.diff().dropna()
+        self.res = _fit_garch(y, self.dist)
+        p, k = self.res.params, GARCH_SCALE
+        self.mu, self.omega = p["mu"] / k, p["omega"] / k ** 2
+        self.alpha, self.beta = p["alpha[1]"], p["beta[1]"]
+        self.nu = float(p["nu"]) if "nu" in p else np.inf
+        # Varianza inicial = la de arch en la primera observación (backcast con
+        # el inicio de la muestra de ajuste: no usa información futura).
+        self.sigma2_0 = float(self.res.conditional_volatility.iloc[0] / k) ** 2
+        self.std_resid = self.res.std_resid.dropna().to_numpy()
+        self.fit_end = s_fit.index[-1]
+        self.converged = self.res.convergence_flag == 0
+        return self
+
+    def params_table(self) -> pd.DataFrame:
+        """Parámetros en unidades de ΔS (μ y ω re-escalados) y medidas derivadas."""
+        k = GARCH_SCALE
+        scale = {"mu": 1 / k, "omega": 1 / k ** 2}
+        t = pd.DataFrame({
+            "coef": [v * scale.get(n, 1) for n, v in self.res.params.items()],
+            "std_err": [v * scale.get(n, 1) for n, v in self.res.std_err.items()],
+            "z": self.res.tvalues.to_numpy(), "p_valor": self.res.pvalues.to_numpy()},
+            index=self.res.params.index)
+        hl = np.log(0.5) / np.log(self.persistence) if 0 < self.persistence < 1 else np.inf
+        extra = pd.DataFrame({"coef": [self.persistence, hl, np.sqrt(self.sigma2_uncond)]},
+                             index=["persistencia α+β", "vida media de un shock de varianza (d)",
+                                    "volatilidad incondicional diaria"])
+        t = pd.concat([t, extra])
+        t.index.name = "parametro"
+        return t
+
+    def filter(self, s_full: pd.Series) -> "GarchModel":
+        """Recursión de la varianza condicional sobre toda la serie con
+        parámetros fijos: ``σ²_{t+1}`` solo depende de ``ε_t`` y ``σ²_t``."""
+        dS = s_full.diff().dropna()
+        e = dS.to_numpy() - self.mu
+        s2 = np.empty(len(e) + 1)
+        s2[0] = self.sigma2_0
+        for t in range(len(e)):
+            s2[t + 1] = self.omega + self.alpha * e[t] ** 2 + self.beta * s2[t]
+        self.s_full = s_full
+        self.sigma2 = pd.Series(s2[:-1], index=dS.index)
+        self.sigma2_next = pd.Series(s2[1:], index=dS.index)
+        return self
+
+    def recursion_check(self) -> float:
+        """Máx. diferencia entre la volatilidad de la recursión propia y la de
+        ``arch`` en la muestra de ajuste."""
+        mine = np.sqrt(self.sigma2.loc[:self.fit_end].to_numpy())
+        ref = self.res.conditional_volatility.to_numpy() / GARCH_SCALE
+        return float(np.max(np.abs(mine - ref)))
+
+    def _var_path(self, s2_next: np.ndarray, H: int) -> np.ndarray:
+        """E[σ²_{t+k} | F_t], k = 1..H: v_1 = σ²_{t+1}, v_{k+1} = ω + (α+β) v_k."""
+        v = np.empty((len(s2_next), H))
+        v[:, 0] = s2_next
+        for k in range(1, H):
+            v[:, k] = self.omega + self.persistence * v[:, k - 1]
+        return v
+
+    def forecast(self, origins: pd.DatetimeIndex, horizons=C.HORIZONS,
+                 alpha: float = 0.05) -> pd.DataFrame:
+        """``S_{t+h} = S_t + h·μ``; IC con la varianza condicional acumulada
+        Σ_{k=1..h} E[σ²_{t+k} | F_t] (aproximación normal)."""
+        from scipy.stats import norm
+
+        H = max(horizons)
+        s0 = self.s_full.loc[origins].to_numpy()
+        sd = np.sqrt(np.cumsum(self._var_path(self.sigma2_next.loc[origins].to_numpy(), H),
+                               axis=1))
+        zq = norm.ppf(1 - alpha / 2)
+        out = []
+        for h in horizons:
+            f = s0 + h * self.mu
+            out.append(pd.DataFrame({
+                "origin": origins, "h": h, "model": self.label, "forecast": f,
+                "lower": f - zq * sd[:, h - 1], "upper": f + zq * sd[:, h - 1],
+                "sd": sd[:, h - 1]}))
+        return pd.concat(out, ignore_index=True)
+
+    def simulate(self, origin: pd.Timestamp, H: int, M: int, seed: int) -> np.ndarray:
+        """Monte Carlo GARCH: la varianza de cada trayectoria se actualiza con
+        sus propios shocks (agrupamiento de volatilidad dentro del horizonte)."""
+        rng = np.random.default_rng(seed)
+        if self.dist == "t":
+            eta = rng.standard_t(self.nu, size=(M, H)) * np.sqrt((self.nu - 2) / self.nu)
+        else:
+            eta = rng.standard_normal((M, H))
+        s2 = np.full(M, float(self.sigma2_next.loc[origin]))
+        dS = np.empty((M, H))
+        for k in range(H):
+            eps = np.sqrt(s2) * eta[:, k]
+            dS[:, k] = self.mu + eps
+            s2 = self.omega + self.alpha * eps ** 2 + self.beta * s2
+        return float(self.s_full.loc[origin]) + np.cumsum(dS, axis=1)
 
 
 def synthetic_random_walk(n: int, sigma: float, seed: int, s0: float = 0.0,

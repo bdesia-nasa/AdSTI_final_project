@@ -1,4 +1,4 @@
-# Pronóstico y simulación del *spread* logarítmico Broadcom (AVGO) – Marvell (MRVL): ARIMA, LightGBM y Monte Carlo frente a una caminata aleatoria
+# Pronóstico y simulación del *spread* logarítmico Broadcom (AVGO) – Marvell (MRVL): ARIMA, LightGBM, GARCH y Monte Carlo frente a una caminata aleatoria
 
 **Universidad de Buenos Aires — Laboratorio de Sistemas Embebidos — Especialización en Inteligencia Artificial**
 **Análisis de Series de Tiempo I — Trabajo final** · Docente: Camilo Argoty
@@ -14,7 +14,9 @@ Se estudia el *spread* logarítmico $S_t = \ln P_{AVGO,t} - \beta \ln P_{MRVL,t}
 Las pruebas ADF, KPSS y Engle-Granger indican que el par **no está cointegrado** y que $S_t$ es integrado de
 orden 1. A partir de 2023 el spread deriva de forma persistente (AVGO supera ampliamente a MRVL) y su volatilidad diaria pasa de 1,8 % a 3,2 %. En evaluación *out-of-sample* (2025–2026), **ni ARIMA ni
 LightGBM superan a la caminata aleatoria** en pronóstico puntual a 1 y 5 días (Diebold-Mariano no
-significativo; LightGBM incluso empeora). En el plano probabilístico, el Monte Carlo por *bootstrap* de residuos
+significativo; LightGBM incluso empeora). Un **GARCH(1,1) con innovaciones t** elimina el efecto ARCH de los residuos
+y, con su varianza condicional, sube la cobertura de los IC 95 % en test de 0,83 a 0,91 (h = 1) y de 0,78 a 0,85
+(h = 5). En el plano probabilístico, el Monte Carlo por *bootstrap* de residuos
 queda subdisperso (cobertura P5–P95 = 0,62 frente a 0,90 nominal). Al reescalar los residuos con la volatilidad
 móvil vigente (*filtered historical simulation*, FHS) recupera la calibración (cobertura 0,87) y mejora el CRPS
 en 6,8 % frente al Monte Carlo nulo (DM, p = 0,012). La conclusión: **la información aprovechable del spread está
@@ -29,15 +31,16 @@ train puede no sobrevivir fuera de muestra.
 ## 2a. Planteamiento de la pregunta de investigación
 
 **Pregunta.** En el período *out-of-sample* 2025–2026, ¿un modelo lineal (ARIMA), un modelo no lineal tabular
-(LightGBM) y una simulación de Monte Carlo basada en residuos ARIMA pronostican el spread logarítmico
-AVGO–MRVL (horizontes de 1 y 5 días) y caracterizan su distribución a 20 días con **mayor precisión y mejor
-calibración que una caminata aleatoria**?
+(LightGBM), un modelo de volatilidad condicional (GARCH) y simulaciones de Monte Carlo basadas en ellos pronostican
+el spread logarítmico AVGO–MRVL (horizontes de 1 y 5 días) y caracterizan su distribución a 20 días con **mayor
+precisión y mejor calibración que una caminata aleatoria**?
 
 **Hipótesis contrastables**
 
 | Dimensión | $H_0$ (nula) | $H_1$ | Prueba / métrica |
 | :--- | :--- | :--- | :--- |
 | Puntual | Igual error cuadrático que el RW | Menor error que el RW | RMSE, MAE, U de Theil (RMSE/RMSE$_{RW}$), Diebold-Mariano unilateral |
+| Intervalos (1 y 5 días) | Varianza constante: cobertura igual a la del RW | Varianza condicional: cobertura más cercana a la nominal | Cobertura y ancho del IC 95 % |
 | Probabilística | Igual CRPS que el Monte Carlo nulo (bootstrap i.i.d. de $\Delta S$) | Menor CRPS | CRPS, *pinball*, cobertura P5–P95 / P25–P75, PIT, DM sobre CRPS |
 | Reversión | P(reversión) simulada no informativa | P(reversión) calibrada y discriminante | Brier score, frecuencia observada vs. prometida |
 
@@ -84,7 +87,8 @@ ajustado por *splits* y dividendos**. El *split* 10:1 de AVGO de julio de 2024 y
 | `ret_{AVGO,MRVL}_lag{k}` (8), `vol20_*` (2), `ret_rel_lag0` | Retornos log rezagados, volatilidad 20 d, retorno relativo | `diff` de log-precios | `float64` |
 | `dow` | Día de la semana | calendario | `float64` |
 | `target_h{1,5}` | Objetivo de LightGBM | $S_{t+h} - S_t$ (**único campo con información futura**) | `float64` |
-| `paths[M, H]` | Trayectorias simuladas de $S$ | Monte Carlo, M = 2.000, H = 20 | `float64` (ndarray) |
+| `sigma_GARCH` | Volatilidad condicional $\sigma_{t+1\mid t}$ de $\Delta S$ | Recursión GARCH(1,1) con parámetros del tramo de ajuste | `float64` (Series) |
+| `paths[M, H]` | Trayectorias simuladas de $S$ | Monte Carlo (ARIMA bootstrap/FHS, GARCH, RW), M = 2.000, H = 20 | `float64` (ndarray) |
 
 **Hedge ratio (tabla `03`):** OLS $\ln AVGO = \alpha + \beta \ln MRVL$ en train: $\hat\alpha = 0{,}717$,
 $\hat\beta = 0{,}776$ (e.e. 0,004), $R^2 = 0{,}948$, n = 1.762.
@@ -143,13 +147,44 @@ hiperparámetros, re-ajuste con train+validation, evaluación en test). β queda
   `colsample_bytree = 0,7`, `reg_lambda = 10`, con 183 árboles (h = 1) y 149 (h = 5). Se usa `n_jobs = 1` y
   `deterministic = True`.
 
-### Modelo 3 — Simulación de Monte Carlo
+### Modelo 3 — GARCH(1,1) (volatilidad condicional)
+
+* **Formulación:** $\Delta S_t = \mu + \varepsilon_t$, $\varepsilon_t = \sigma_t \eta_t$,
+  $\sigma_t^2 = \omega + \alpha\,\varepsilon_{t-1}^2 + \beta\,\sigma_{t-1}^2$. La media es la del ARIMA(0,1,0)
+  elegido (constante sobre $\Delta S$); el GARCH agrega lo que el ARIMA deja en los residuos: la
+  heterocedasticidad condicional (ARCH-LM p ≈ $10^{-8}$) y las colas pesadas (curtosis 11,7).
+* **Selección:** distribución de $\eta_t$ normal o t de Student, elegida por **BIC** en train (tabla `08c`): la t
+  domina con claridad (BIC 6.725 frente a 7.074). Estimación por máxima verosimilitud con `arch`.
+* **Pronóstico:** parámetros fijos; la varianza fuera de muestra sale de la recursión GARCH, así que
+  $\sigma^2_{t+1\mid t}$ solo usa datos $\le t$. La recursión propia coincide con la de `arch` (diferencia máxima
+  $10^{-17}$, tabla `13b`). El pronóstico puntual es $S_t + h\hat\mu$ y el IC 95 % usa la varianza condicional
+  acumulada $\sum_{k=1}^{h} E[\sigma^2_{t+k}\mid\mathcal F_t]$, con
+  $E[\sigma^2_{t+k+1}] = \omega + (\alpha+\beta)\,E[\sigma^2_{t+k}]$.
+
+| Parámetro (tabla `09b`) | Ajuste train | Ajuste train+validation |
+| :--- | ---: | ---: |
+| $\mu$ (deriva diaria) | 0,00062 (p = 0,07) | 0,00057 (p = 0,06) |
+| $\alpha$ (reacción a *shocks*) | 0,102 | 0,137 |
+| $\beta$ (memoria de la varianza) | 0,770 | 0,708 |
+| $\nu$ (grados de libertad de la t) | 3,85 | 3,69 |
+| Persistencia $\alpha+\beta$ | 0,872 | 0,845 |
+| Vida media de un *shock* de varianza | 5,1 d | 4,1 d |
+| Volatilidad incondicional diaria | 1,86 % | 2,02 % |
+
+![Volatilidad condicional GARCH](../outputs/figures/06c_garch_volatilidad_condicional.png)
+
+*Figura 3. Volatilidad condicional GARCH un paso adelante (ajuste train+validation; en test es fuera de muestra)
+frente al desvío móvil de 60 días de $\Delta S$. La línea punteada es la volatilidad incondicional del modelo.*
+
+### Modelo 4 — Simulación de Monte Carlo
 
 * **Bootstrap de residuos ARIMA:** se generan M = 2.000 trayectorias de H = 20 ruedas propagando la recursión ARMA
   con innovaciones remuestreadas (con reposición) de los residuos centrados del ajuste. Luego se reconstruye el
   nivel $S_{t+k} = S_t + \sum \Delta S$.
 * **Variante FHS (*filtered historical simulation*):** los residuos se estandarizan y se reescalan por la volatilidad
   móvil de $\Delta S$ en $[t-59, t]$ (causal). Responde a la heterocedasticidad detectada en el diagnóstico (2d).
+* **Simulación GARCH:** innovaciones t de Student estandarizadas ($\nu$ estimado). La varianza de cada trayectoria se
+  actualiza con sus propios *shocks*, de modo que la volatilidad se agrupa dentro del horizonte simulado.
 * **Salidas:** cuantiles $P_5, P_{25}, P_{50}, P_{75}, P_{95}$ de $S_{t+h}$. Además, la probabilidad de que
   $|z| \le 0{,}5$ ocurra antes que $|z| \ge 3{,}5$: el z-score se recalcula sobre cada trayectoria con la misma ventana
   causal de 60 días (historia observada + tramo simulado).
@@ -164,22 +199,26 @@ hiperparámetros, re-ajuste con train+validation, evaluación en test). β queda
 
 ![Abanico Monte Carlo FHS](../outputs/figures/07_mc_fan_1_ARIMA010_FHS.png)
 
-*Figura 3. Proyección desde el último dato (27-nov-2026, $S_T = 1{,}906$, $z_T = 1{,}37$): 60 de las 2.000
+*Figura 4. Proyección desde el último dato (27-nov-2026, $S_T = 1{,}906$, $z_T = 1{,}37$): 60 de las 2.000
 trayectorias FHS, bandas P5–P95 y P25–P75 y mediana.*
 
 ![Distribución terminal](../outputs/figures/08_mc_distribucion_terminal.png)
 
-*Figura 4. Distribución simulada de $S_{T+20}$ según el motor. FHS es más ancha porque la volatilidad reciente
-supera a la histórica.*
+*Figura 5. Distribución simulada de $S_{T+20}$ con ARIMA bootstrap, FHS y GARCH (eje recortado al 99 % central).
+FHS es más ancha porque la volatilidad reciente supera a la histórica. El GARCH concentra más masa en el centro, pero
+sus colas son mucho más pesadas (t con $\nu \approx 3{,}7$): su rango P5–P95 es similar al de FHS y el 0,9 % de sus
+trayectorias termina fuera de [1,4; 2,4].*
 
 | Motor (desde 27-nov-2026, H = 20) | P5 | P50 | P95 | P(reversión) | P(stop) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | ARIMA(0,1,0) bootstrap | 1,748 | 1,916 | 2,069 | 0,359 | 0,000 |
 | ARIMA(0,1,0) FHS | 1,669 | 1,916 | 2,143 | 0,468 | 0,000 |
 | AR(1) d = 0 bootstrap | 1,735 | 1,901 | 2,056 | 0,427 | 0,000 |
+| GARCH(1,1)-t | 1,699 | 1,913 | 2,140 | 0,424 | 0,003 |
 | RW bootstrap i.i.d. | 1,742 | 1,909 | 2,064 | 0,394 | 0,000 |
 
-Otras figuras de trayectorias: `07_mc_fan_0_ARIMA010.png`, `07_mc_fan_2_ARIMA100.png`, `07_mc_fan_3_RW_bootstrap_iid.png`.
+Otras figuras de trayectorias: `07_mc_fan_0_ARIMA010.png`, `07_mc_fan_2_ARIMA100.png`, `07_mc_fan_3_GARCH11-t.png`,
+`07_mc_fan_4_RW_bootstrap_iid.png`.
 
 ---
 
@@ -207,6 +246,16 @@ Otras figuras de trayectorias: `07_mc_fan_0_ARIMA010.png`, `07_mc_fan_2_ARIMA100
 
 ![Residuos ARIMA](../outputs/figures/05_residuos_arima.png)
 
+### Diagnóstico de residuos GARCH (tabla `10b`, figura `06b_residuos_garch.png`)
+
+Sobre los residuos estandarizados $\eta_t = \varepsilon_t/\sigma_t$ de train:
+
+* **Ljung-Box sobre $\eta$** (lags 5, 10, 20): p = 0,55 / 0,72 / 0,54. Sin autocorrelación.
+* **Ljung-Box sobre $\eta^2$:** p = 0,89 / 0,23 / 0,76, y **ARCH-LM:** p = 0,25. **El efecto ARCH desaparece**: el
+  GARCH captura la heterocedasticidad que el ARIMA dejaba en los residuos.
+* **Jarque-Bera:** se sigue rechazando la normalidad (asimetría −1,09), coherente con innovaciones t con
+  $\nu \approx 3{,}9$.
+
 ### Métricas puntuales *out-of-sample* (tablas `17` y `18`)
 
 **Validation** (modelos ajustados con train):
@@ -215,9 +264,11 @@ Otras figuras de trayectorias: `07_mc_fan_0_ARIMA010.png`, `07_mc_fan_2_ARIMA100
 | :-: | :--- | ---: | ---: | ---: |
 | 1 | ARIMA(0,1,0) | 0,02353 | 0,9996 | 0,156 |
 | 1 | AR(1) d = 0 | 0,02475 | 1,0520 | 0,9999 |
+| 1 | GARCH(1,1)-t | 0,02351 | 0,9990 | 0,205 |
 | 1 | LightGBM | 0,02338 | **0,9935** | **0,048** |
 | 5 | ARIMA(0,1,0) | 0,05153 | 0,9977 | 0,151 |
 | 5 | AR(1) d = 0 | 0,06393 | 1,2380 | 0,9999 |
+| 5 | GARCH(1,1)-t | 0,05139 | 0,9950 | 0,201 |
 | 5 | LightGBM | 0,05065 | 0,9808 | 0,076 |
 
 **Test** (modelos re-ajustados con train+validation), RMSE del RW: 0,0322 (h = 1) y 0,0781 (h = 5):
@@ -227,15 +278,22 @@ Otras figuras de trayectorias: `07_mc_fan_0_ARIMA010.png`, `07_mc_fan_2_ARIMA100
 | 1 | ARIMA(0,1,0) | 1,0000 | 1,0004 | 0,493 | 0,834 | 0,959 |
 | 1 | AR(1) d = 0 | 1,0000 | 0,9999 | 0,507 | 0,830 | 0,937 |
 | 1 | RW+drift | 1,0000 | 1,0004 | 0,493 | 0,834 | 0,961 |
+| 1 | GARCH(1,1)-t | 1,0000 | 1,0005 | 0,493 | **0,906** | 0,993 |
 | 1 | LightGBM | 1,0082 | 1,0077 | 0,476 | — | 0,232 |
 | 5 | ARIMA(0,1,0) | 0,9997 | 1,0007 | 0,507 | 0,784 | 0,919 |
 | 5 | AR(1) d = 0 | 0,9999 | 1,0001 | 0,493 | 0,782 | 0,941 |
 | 5 | RW+drift | 0,9997 | 1,0007 | 0,507 | 0,784 | 0,920 |
+| 5 | GARCH(1,1)-t | 0,9997 | 1,0011 | 0,507 | **0,852** | 0,949 |
 | 5 | LightGBM | 1,0430 | 1,0638 | 0,501 | — | 0,171 |
+
+El GARCH tiene el mismo error puntual que el RW, como corresponde a una media constante. Su aporte está en los
+intervalos: la varianza condicional ensancha el IC 95 % cuando la volatilidad sube (ancho medio 0,098 frente a 0,077
+a h = 1) y la cobertura pasa de 0,83 a 0,91 (h = 1) y de 0,78 a 0,85 (h = 5). Todavía queda por debajo del 95 %
+nominal, porque la volatilidad de test supera incluso a la que el modelo anticipa.
 
 ![Pronósticos test h=5](../outputs/figures/11_pronosticos_test_h5.png)
 
-*Figura 5. Pronósticos a 5 días en test y error cuadrático acumulado. ARIMA(0,1,0) y RW se superponen; LightGBM
+*Figura 6. Pronósticos a 5 días en test y error cuadrático acumulado. ARIMA(0,1,0) y RW se superponen; LightGBM
 acumula más error, sobre todo en el quiebre de junio de 2026.*
 
 ![RMSE relativo](../outputs/figures/13_rmse_relativo_test.png)
@@ -246,11 +304,17 @@ Hay 92 orígenes, uno cada 5 ruedas. En cada uno se simulan 2.000 trayectorias d
 y se puntúan contra $S_{t+20}$ realizado.
 
 | Motor | CRPS | Cobertura P5–P95 (0,90) | Cobertura P25–P75 (0,50) | KS del PIT, p | Brier reversión | Mejora de CRPS vs. nulo | DM p (mejor) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| :------------------- | ------: | ---------: | ---------: | --------: | --------: | ---------: | --------: |
 | ARIMA(0,1,0) bootstrap | 0,1016 | 0,62 | 0,27 | 0,001 | 0,171 | 0,2 % | 0,437 |
 | **ARIMA(0,1,0) FHS** | **0,0949** | **0,87** | **0,41** | **0,693** | 0,164 | **6,8 %** | **0,012** |
 | AR(1) d = 0 bootstrap | 0,1018 | 0,60 | 0,26 | < 0,001 | 0,163 | 0,0 % | 0,500 |
+| GARCH(1,1)-t | 0,1013 | 0,65 | 0,26 | 0,002 | 0,169 | 0,6 % | 0,370 |
 | RW bootstrap (nulo) | 0,1018 | 0,63 | 0,26 | 0,001 | 0,165 | — | — |
+
+El Monte Carlo GARCH casi no mejora al nulo a 20 ruedas. Con persistencia 0,84, un *shock* de varianza se disipa a la
+mitad en unas 4 ruedas y la varianza simulada vuelve rápido al nivel incondicional estimado antes de test (2,0 %
+diario), mientras que en test la volatilidad se mantuvo en 3,2 %. FHS, que usa el nivel de volatilidad vigente,
+resulta mejor a este horizonte: **el GARCH sirve a 1–5 días; a 20 días importa el nivel de volatilidad del régimen**.
 
 La frecuencia observada de reversión (|z| ≤ 0,5 antes de |z| ≥ 3,5 en 20 ruedas) es 0,65. Todos los motores
 prometen entre 0,61 y 0,67. Ningún motor discrimina mejor que otro: el Brier score es similar en todos, también en
@@ -259,8 +323,8 @@ W = 60.
 
 ![PIT](../outputs/figures/14_mc_pit_test.png)
 
-*Figura 6. Histogramas PIT en test. La forma en "U" de los motores sin reescalar revela subdispersión; FHS es
-aproximadamente uniforme.*
+*Figura 7. Histogramas PIT en test. La forma en "U" de los motores sin reescalar (incluido el GARCH a 20 ruedas)
+revela subdispersión; FHS es aproximadamente uniforme.*
 
 ![Bandas FHS](../outputs/figures/15_mc_bandas_test_1.png)
 
@@ -324,9 +388,20 @@ del ARIMA seleccionado; el CRPS se compara con el Monte Carlo nulo.
 | KO/PEP | 1,084 (1,00) | 1,329 (1,00) | 1,000 (0,46) | 0,999 (0,022) | 0,32 / 0,43 | +134 % (1,00) | +124 % (1,00) | 0,454 vs. 0,165 |
 | AMAT/LRCX | 1,001 (0,59) | 1,003 (0,90) | 0,999 (0,26) | 1,000 (0,44) | 0,70 / 0,76 | +1,0 % (0,87) | −0,1 % (0,47) | 0,154 vs. 0,155 |
 
+**GARCH(1,1)-t en cada par (test).** Cobertura del IC 95 % puntual con varianza constante (ARIMA) y condicional
+(GARCH), y Monte Carlo GARCH a 20 ruedas frente al nulo:
+
+| Par | IC 95 % h = 1: ARIMA / GARCH | IC 95 % h = 5: ARIMA / GARCH | Cobertura P5–P95 MC GARCH | ΔCRPS MC GARCH (p) |
+| :------------- | :--------: | :--------: | :--------: | :--------: |
+| AVGO/MRVL | 0,83 / **0,91** | 0,78 / **0,85** | 0,65 | −0,6 % (0,37) |
+| GOOGL/GOOG, β OLS | 0,92 / **0,95** | 0,88 / **0,98** | 1,00 | **−2,2 % (0,024)** |
+| GOOGL/GOOG, β = 1 | 0,95 / 0,95 | 0,98 / 0,99 | 1,00 | **−4,8 % (0,029)** |
+| KO/PEP | 0,85 / **0,91** | 0,72 / **0,89** | 0,83 | −1,2 % (0,17) |
+| AMAT/LRCX | 0,88 / **0,93** | 0,83 / **0,89** | 0,74 | +0,2 % (0,57) |
+
 ![Spreads por par](../outputs/figures/17_pares_spreads.png)
 
-*Figura 7. Spread logarítmico de cada par con su β y la media de train (línea punteada). Sombreado: validation y test.*
+*Figura 8. Spread logarítmico de cada par con su β y la media de train (línea punteada). Sombreado: validation y test.*
 
 **Lectura**
 
@@ -347,6 +422,13 @@ del ARIMA seleccionado; el CRPS se compara con el Monte Carlo nulo.
 4. **AMAT/LRCX repite el patrón de AVGO/MRVL:** no hay cointegración y ningún modelo supera al RW. FHS tampoco aporta,
    porque la volatilidad del spread cambió poco (1,1 % → 1,5 %). La ganancia de FHS en AVGO/MRVL depende entonces de
    un cambio de volatilidad grande y no es un resultado general.
+5. **El GARCH mejora los intervalos donde la varianza constante falla.** La cobertura del IC 95 % a 1 y 5 días sube
+   en los cinco casos y se acerca a la nominal en los cuatro donde estaba por debajo (por ejemplo, KO/PEP a h = 5
+   pasa de 0,72 a 0,89). En GOOGL/GOOG con β = 1 ya era nominal, y a h = 5 el GARCH la lleva a 0,99 (algo
+   sobrecubierta). A 20 ruedas, el Monte Carlo GARCH
+   gana poco: en GOOGL/GOOG queda sobredisperso (cobertura 1,00) y en AVGO/MRVL subdisperso (0,65). Al no anclarse a
+   una media, en cambio, no se rompe cuando el equilibrio se desplaza (GOOGL/GOOG con β OLS y KO/PEP), a diferencia
+   del Monte Carlo ARIMA.
 
 ---
 
@@ -362,7 +444,10 @@ del ARIMA seleccionado; el CRPS se compara con el Monte Carlo nulo.
 2. **Distribución a 20 días: sí, pero por la volatilidad y no por la media.** El Monte Carlo con residuos históricos
    subestima la dispersión en test (cobertura del 62 % para una banda nominal del 90 %). Reescalar los residuos con
    la volatilidad vigente (FHS) restaura la calibración y reduce el CRPS en 6,8 % (DM p = 0,012) frente al Monte
-   Carlo nulo.
+   Carlo nulo. A 1 y 5 días, el GARCH(1,1)-t modela esa volatilidad explícitamente: elimina el efecto ARCH y acerca
+   la cobertura de los IC 95 % a la nominal (0,83 → 0,91 y 0,78 → 0,85). Lo mismo ocurre en todos los pares
+   comparados donde la cobertura estaba por debajo del 95 %.
+   A 20 días su varianza revierte demasiado rápido a un nivel histórico más bajo, y FHS es preferible.
 3. **Reversión a la media: no hay evidencia útil.** El par AVGO–MRVL no está cointegrado (Engle-Granger p = 0,41) y
    el modelo que impone reversión (AR(1) con d = 0) es el peor en validación a h = 5 (RMSE +24 %). Las
    probabilidades de reversión del z-score no discriminan: el Brier score es igual al del modelo nulo.
@@ -384,7 +469,11 @@ móvil oscila entre −0,1 y 1,5: no existe una relación de cobertura estable.
 * **El benchmark manda.** Sin el RW y la prueba de Diebold-Mariano, la mejora de LightGBM en validación (−0,65 % de
   RMSE) habría pasado por un hallazgo. La permutación y el mundo sintético confirmaron que era ruido.
 * **Evaluar la calibración y no solo el error medio.** Los IC 95 % gaussianos cubrieron solo el 83 % (h = 1) y el
-  78 % (h = 5) en test. El PIT y la cobertura de cuantiles detectaron el problema que el RMSE no muestra.
+  78 % (h = 5) en test. El PIT y la cobertura de cuantiles detectaron el problema que el RMSE no muestra. El GARCH
+  tiene exactamente el mismo RMSE que el RW y, sin embargo, da intervalos claramente mejores.
+* **Elegir el modelo de volatilidad según el horizonte.** El GARCH capta bien el agrupamiento de volatilidad de corto
+  plazo, pero su varianza revierte a un nivel incondicional estimado con el pasado. Ante un cambio de nivel de la
+  volatilidad (1,8 % → 3,2 %), a 20 días rinde más un reescalado con la volatilidad vigente (FHS).
 * **Incluir un control positivo.** Un resultado negativo solo es concluyente si el mismo método detecta la señal
   donde se sabe que existe. GOOGL/GOOG con β = 1 cumplió ese papel.
 * **La cointegración de train no se hereda.** Los dos pares cointegrados en train (GOOGL/GOOG y KO/PEP), con β
@@ -399,7 +488,7 @@ móvil oscila entre −0,1 y 1,5: no existe una relación de cobertura estable.
 | Situación | Efecto | Resolución |
 | :--- | :--- | :--- |
 | Cambio de régimen 2023–2026 (ciclo IA en semiconductores) | El spread abandona la media de train y la deriva se quintuplica en validation | β fijo de train sin recalibrar con el futuro; d = 1 por ADF; variante d = 0 como contraste explícito |
-| Aumento de volatilidad (1,8 % → 3,2 % diario) y efectos ARCH | IC gaussianos y Monte Carlo con residuos históricos subdispersos | Bootstrap de residuos empíricos (colas pesadas) y **FHS** con volatilidad móvil causal |
+| Aumento de volatilidad (1,8 % → 3,2 % diario) y efectos ARCH | IC gaussianos y Monte Carlo con residuos históricos subdispersos | Bootstrap de residuos empíricos (colas pesadas), **GARCH(1,1)-t** para la varianza condicional a 1–5 días y **FHS** con volatilidad móvil causal a 20 días |
 | *Split* 10:1 de AVGO (jul-2024) y dividendos | Saltos espurios en precios sin ajustar | Uso de *Adj Close*; control de \|retorno log\| > 0,5 y del rango AdjClose/Close |
 | β inestable (−0,1 a 1,5 con ventana de 252 d) | El spread con β móvil "pasa" el ADF (p = 0,018) | Se reporta solo como robustez: el β móvil se ajusta a los datos recientes y sesga el ADF hacia el rechazo; no constituye una cobertura operable |
 | Pérdida de estacionariedad y ruido de corto plazo | ΔS sin autocorrelación: no hay señal lineal | Conclusión honesta: el valor está en modelar la dispersión, no en anticipar la dirección |
@@ -407,8 +496,9 @@ móvil oscila entre −0,1 y 1,5: no existe una relación de cobertura estable.
 | Error de β amplificado por la tendencia (GOOGL/GOOG con β OLS) | Desplazamiento de la media de 3,9 d.e.; ARIMA d = 0 y Monte Carlo fallan | Diagnóstico por tramo de la media del spread; β teórico cuando existe una identidad económica |
 | Dependencia de una API externa (Yahoo) | Riesgo de no reproducibilidad | Reintentos, respaldo en Stooq y caché versionable en `data/raw/` con período fijo |
 
-**Limitaciones y trabajo futuro.** (i) Un modelo GARCH/EGARCH explícito para la varianza condicional, como extensión
-natural del FHS. (ii) Re-estimación *walk-forward* de β y de los modelos con ventanas móviles. (iii) Evaluación
+**Limitaciones y trabajo futuro.** (i) Variantes del GARCH que admitan cambios de nivel de la volatilidad (GARCH con
+re-estimación móvil, EGARCH/GJR asimétricos o modelos con cambio de régimen), dado que la varianza incondicional fija
+fue su punto débil a 20 días. (ii) Re-estimación *walk-forward* de β y de los modelos con ventanas móviles. (iii) Evaluación
 económica de una regla de *trading* con costos de transacción. (iv) Una búsqueda sistemática de pares,
 seleccionados por criterio económico y con corrección por comparaciones múltiples (Bonferroni o FDR), exigiendo que
 la cointegración de train se mantenga en validation antes de operar. (v) Modelos con equilibrio móvil (por ejemplo,
@@ -428,7 +518,7 @@ bash setup.sh --run    # además ejecuta src/pipeline.py y los tres notebooks
 | Ítem | Contenido | Dónde |
 | :--- | :--- | :--- |
 | `1a` Limpieza y preparación | Descarga con respaldo (Yahoo → Stooq → caché), alineación de fechas hábiles, NaN/duplicados, cortes cronológicos | `src/data_loader.py`, `src/features.py`, `notebooks/01_eda_and_spread.ipynb`, tablas `01`–`07` |
-| `1b` Creación de modelos | ARIMA/ARMA, LightGBM, Monte Carlo (bootstrap y FHS) y caminata aleatoria; predicciones, intervalos y trayectorias guardadas | `src/models.py`, `notebooks/02_models_and_mc.ipynb`, tablas `08`–`16`, `data/processed/` |
+| `1b` Creación de modelos | ARIMA/ARMA, LightGBM, GARCH(1,1), Monte Carlo (bootstrap, FHS y GARCH) y caminata aleatoria; predicciones, intervalos y trayectorias guardadas | `src/models.py`, `notebooks/02_models_and_mc.ipynb`, tablas `08`–`16`, `data/processed/` |
 | `1c` Pronósticos, evaluación y comparación | RMSE, MAE, RMSE/MAE relativo al RW, Diebold-Mariano, cobertura, CRPS, PIT; comparación tabular y gráfica | `src/evaluation.py`, `notebooks/03_evaluation_and_viz.ipynb`, tablas `17`–`24`, figuras `11`–`17` |
 
 * Código: `src/config.py`, `data_loader.py`, `features.py`, `models.py`, `evaluation.py` y `pipeline.py`.

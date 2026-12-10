@@ -22,4 +22,5 @@ vol20_{ticker},Volatilidad 20 d de cada acción,"desvío de retornos log en [t�
 ret_rel_lag0,Retorno relativo AVGO − MRVL en t,ret_AVGO_lag0 − ret_MRVL_lag0,float64,1
 dow,Día de la semana (0 = lunes),calendario,float64,1
 target_h{h},"Objetivo LightGBM (h ∈ (1, 5))",S_{t+h} − S_t (único campo con futuro),float64,2
-"paths[M, H]",Trayectorias simuladas de S (Monte Carlo),"bootstrap de residuos ARIMA, M=2000, H=20",float64 (ndarray),1
+sigma_GARCH,Volatilidad condicional σ_{t+1|t} de ΔS (GARCH),"recursión GARCH(1,1) con parámetros del tramo de ajuste",float64 (Series),1
+"paths[M, H]",Trayectorias simuladas de S (Monte Carlo),"bootstrap/FHS de residuos ARIMA o GARCH, M=2000, H=20",float64 (ndarray),1

@@ -95,6 +95,9 @@ LGBM_GRID = [
 ]
 LGBM_EARLY_STOPPING = 100
 
+# GARCH(1,1) sobre ΔS: distribuciones candidatas de las innovaciones (se elige por BIC)
+GARCH_DISTS = ("normal", "t")
+
 # --- Monte Carlo ----------------------------------------------------------------
 MC_PATHS = 2000
 MC_HORIZON = 20

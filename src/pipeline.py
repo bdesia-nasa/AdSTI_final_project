@@ -4,7 +4,8 @@
 Etapas (cada notebook ejecuta las suyas; ``run_all`` ejecuta todas):
 
 1. ``prepare_data``  -> datos alineados, beta (train), spread, z-score, features, pruebas.
-2. ``fit_models``    -> órdenes ARIMA (train), tuning LightGBM (validación) y dos fases:
+2. ``fit_models``    -> órdenes ARIMA y distribución GARCH (train), tuning LightGBM
+                        (validación) y dos fases:
                         * fase *valid*: modelos ajustados con train, evaluados en validación;
                         * fase *test*:  modelos re-ajustados con train+validación
                           (mismos órdenes/hiperparámetros), evaluados en test.
@@ -134,9 +135,12 @@ ATTRIBUTE_DOCS = {
     "ret_rel_lag0": ("Retorno relativo AVGO − MRVL en t", "ret_AVGO_lag0 − ret_MRVL_lag0"),
     "dow": ("Día de la semana (0 = lunes)", "calendario"),
     "target_h{h}": ("Objetivo LightGBM (h ∈ %s)" % (C.HORIZONS,), "S_{t+h} − S_t (único campo con futuro)"),
+    "sigma_GARCH": ("Volatilidad condicional σ_{t+1|t} de ΔS (GARCH)",
+                    "recursión GARCH(1,1) con parámetros del tramo de ajuste"),
     "paths[M, H]": ("Trayectorias simuladas de S (Monte Carlo)",
-                    f"bootstrap de residuos ARIMA, M={C.MC_PATHS}, H={C.MC_HORIZON}"),
+                    f"bootstrap/FHS de residuos ARIMA o GARCH, M={C.MC_PATHS}, H={C.MC_HORIZON}"),
 }
+DERIVED_TYPES = {"sigma_GARCH": "float64 (Series)", "paths[M, H]": "float64 (ndarray)"}
 
 
 def attribute_table(data: Data, save: bool = True) -> pd.DataFrame:
@@ -151,9 +155,9 @@ def attribute_table(data: Data, save: bool = True) -> pd.DataFrame:
         pat = re.escape(key).replace(r"\{ticker\}", "(%s)" % "|".join(C.TICKERS))
         pat = "^" + re.sub(r"\\\{[a-z]+\\\}", r"[0-9]+", pat) + "$"
         hits = [c for c in dtypes if re.match(pat, c)]
-        if key == "paths[M, H]":
+        if key in DERIVED_TYPES:
             rows.append({"atributo": key, "descripcion": desc, "origen": origin,
-                         "tipo": "float64 (ndarray)", "n_columnas": 1})
+                         "tipo": DERIVED_TYPES[key], "n_columnas": 1})
             continue
         rows.append({"atributo": key, "descripcion": desc, "origen": origin,
                      "tipo": ", ".join(sorted({dtypes[c] for c in hits})) or "-",
@@ -176,6 +180,7 @@ class Phase:
     arima_mr: M.ArimaModel
     rw: M.RandomWalk
     rwd: M.RandomWalk
+    garch: M.GarchModel
     lgbm: dict
     forecasts: pd.DataFrame   # con valores reales (attach_actuals)
 
@@ -190,6 +195,7 @@ class Phase:
             f"MC {self.arima.label} FHS": lambda t, H, n, sd: self.arima.simulate(
                 t, H, n, sd, vol_scale=float(vol.loc[t])),
             f"MC {self.arima_mr.label}": self.arima_mr.simulate,
+            f"MC {self.garch.label}": self.garch.simulate,
             "MC RW (bootstrap iid)": lambda t, H, n, sd: self.rw.simulate(float(s.loc[t]), H, n, sd),
         }
 
@@ -203,15 +209,19 @@ class Models:
     lgbm_tuned: dict
     phases: dict
     tables: dict = field(default_factory=dict)
+    garch_dist: str = "t"
+    garch_table: pd.DataFrame | None = None
 
 
-def _fit_phase(data: Data, name: str, fit_end: str, spec, spec_mr, tuned: dict) -> Phase:
+def _fit_phase(data: Data, name: str, fit_end: str, spec, spec_mr, tuned: dict,
+               garch_dist: str) -> Phase:
     S = data.S
     s_fit = S.loc[:fit_end]
     arima = M.ArimaModel(spec).fit(s_fit).filter(S)
     arima_mr = M.ArimaModel(spec_mr).fit(s_fit).filter(S)
     rw = M.RandomWalk(drift=False).fit(s_fit)
     rwd = M.RandomWalk(drift=True).fit(s_fit)
+    garch = M.GarchModel(garch_dist).fit(s_fit).filter(S)
     lg = {}
     for h, t in tuned.items():
         m = M.LGBMForecaster(h, data.cols, params=t.params, n_estimators=t.n_estimators)
@@ -219,7 +229,7 @@ def _fit_phase(data: Data, name: str, fit_end: str, spec, spec_mr, tuned: dict) 
 
     origins = data.labels.index[data.labels == name]
     fc = [arima.forecast(origins), arima_mr.forecast(origins),
-          rw.forecast(S, origins), rwd.forecast(S, origins)]
+          rw.forecast(S, origins), rwd.forecast(S, origins), garch.forecast(origins)]
     fc += [lg[h].forecast(data.feats, S, origins) for h in lg]
     fc = pd.concat(fc, ignore_index=True)
     # Si el protocolo ya eligió d=0, ambos ARIMA coinciden: se conserva uno.
@@ -227,7 +237,28 @@ def _fit_phase(data: Data, name: str, fit_end: str, spec, spec_mr, tuned: dict) 
     fca = E.attach_actuals(fc, S)
     # El objetivo debe caer dentro del mismo tramo evaluado.
     fca = fca[data.labels.loc[fca["target_date"]].to_numpy() == name].reset_index(drop=True)
-    return Phase(name, pd.Timestamp(fit_end), origins, arima, arima_mr, rw, rwd, lg, fca)
+    return Phase(name, pd.Timestamp(fit_end), origins, arima, arima_mr, rw, rwd, garch, lg, fca)
+
+
+def garch_diagnostics(model: M.GarchModel) -> pd.DataFrame:
+    """Residuos estandarizados η_t = ε_t/σ_t: si el GARCH captura la
+    heterocedasticidad, η y η² no deben tener autocorrelación ni efecto ARCH."""
+    z = model.std_resid
+    serie = f"η {model.label}"
+    lb = F.ljung_box(z, serie, lags=(5, 10, 20))
+    lb2 = F.ljung_box(z ** 2, f"η² {model.label}", lags=(5, 10, 20))
+    jb, jb_p, skew, kurt = jarque_bera(z)
+    arch, arch_p, _, _ = het_arch(z, nlags=10)
+    extra = pd.DataFrame([
+        {"serie": serie, "lag": "-", "estadistico": jb, "p_valor": jb_p,
+         "conclusion": f"Jarque-Bera: {'no normal' if jb_p < 0.05 else 'normal'} "
+                       f"(asimetría {skew:.2f}, curtosis {kurt:.1f})"},
+        {"serie": serie, "lag": 10, "estadistico": arch, "p_valor": arch_p,
+         "conclusion": "ARCH-LM: " + ("queda heterocedasticidad" if arch_p < 0.05
+                                      else "sin efecto ARCH remanente")},
+    ])
+    return pd.concat([lb.assign(lag=lb["lag"].astype(str)),
+                      lb2.assign(lag=lb2["lag"].astype(str)), extra], ignore_index=True)
 
 
 def residual_diagnostics(model: M.ArimaModel) -> pd.DataFrame:
@@ -251,11 +282,12 @@ def fit_models(data: Data, save: bool = True) -> Models:
     S_train = data.S.loc[:C.TRAIN_END]
     order_tab, spec = M.arima_order_search(S_train, data.d)       # protocolo: d por ADF
     order_tab_mr, spec_mr = M.arima_order_search(S_train, 0)      # hipótesis de reversión
+    garch_tab, garch_dist = M.garch_dist_search(S_train)            # distribución por BIC
     tuned = {h: M.LGBMForecaster(h, data.cols).tune(data.feats, C.TRAIN_END, C.VALID_END)
              for h in C.HORIZONS}
     phases = {
-        "valid": _fit_phase(data, "valid", C.TRAIN_END, spec, spec_mr, tuned),
-        "test": _fit_phase(data, "test", C.VALID_END, spec, spec_mr, tuned),
+        "valid": _fit_phase(data, "valid", C.TRAIN_END, spec, spec_mr, tuned, garch_dist),
+        "test": _fit_phase(data, "test", C.VALID_END, spec, spec_mr, tuned, garch_dist),
     }
     t = {}
     t["08_arima_seleccion_orden_d%d" % data.d] = order_tab.head(10)
@@ -270,6 +302,15 @@ def fit_models(data: Data, save: bool = True) -> Models:
     ]).reset_index()
     t["10_arima_diagnostico_residuos"] = pd.concat(
         [residual_diagnostics(pv.arima), residual_diagnostics(pv.arima_mr)], ignore_index=True)
+    t["08c_garch_seleccion_distribucion"] = garch_tab
+    t["09b_garch_parametros"] = pd.concat([
+        pv.garch.params_table().assign(modelo=pv.garch.label, ajuste="train"),
+        phases["test"].garch.params_table().assign(modelo=pv.garch.label, ajuste="train+valid"),
+    ]).reset_index()
+    t["10b_garch_diagnostico_residuos"] = garch_diagnostics(pv.garch)
+    t["13b_garch_recursion_vs_arch"] = pd.DataFrame([
+        {"modelo": ph.garch.label, "fase": ph.name, "convergencia": ph.garch.converged,
+         "max_abs_diff_sigma": ph.garch.recursion_check()} for ph in phases.values()])
     t["11_lgbm_tuning_validacion"] = pd.concat(
         [v.tuning.assign(h=h) for h, v in tuned.items()], ignore_index=True)
     t["12_lgbm_importancia_h1"] = phases["test"].lgbm[1].importance()
@@ -278,7 +319,8 @@ def fit_models(data: Data, save: bool = True) -> Models:
         {"modelo": m.label, "fase": ph.name,
          "max_abs_diff_h1": m.onestep_check(ph.origins[:-1])}
         for ph in phases.values() for m in (ph.arima, ph.arima_mr)])
-    mods = Models(spec, spec_mr, order_tab, order_tab_mr, tuned, phases, t)
+    mods = Models(spec, spec_mr, order_tab, order_tab_mr, tuned, phases, t,
+                  garch_dist=garch_dist, garch_table=garch_tab)
     if save:
         for k, v in t.items():
             save_table(v, k)
@@ -310,12 +352,14 @@ def forward_monte_carlo(data: Data, mods: Models, save: bool = True) -> ForwardM
     arima = M.ArimaModel(mods.spec).fit(S).filter(S)
     arima_mr = M.ArimaModel(mods.spec_mr).fit(S).filter(S)
     rw = M.RandomWalk(drift=False).fit(S)
+    garch = M.GarchModel(mods.garch_dist).fit(S).filter(S)
     sims = {
         f"MC {arima.label}": arima.simulate(origin, C.MC_HORIZON, C.MC_PATHS, C.SEED),
         f"MC {arima.label} FHS": arima.simulate(
             origin, C.MC_HORIZON, C.MC_PATHS, C.SEED,
             vol_scale=float(data.feats[f"dS_vol{C.ZSCORE_WINDOW}"].iloc[-1])),
         f"MC {arima_mr.label}": arima_mr.simulate(origin, C.MC_HORIZON, C.MC_PATHS, C.SEED),
+        f"MC {garch.label}": garch.simulate(origin, C.MC_HORIZON, C.MC_PATHS, C.SEED),
         "MC RW (bootstrap iid)": rw.simulate(float(S.iloc[-1]), C.MC_HORIZON, C.MC_PATHS, C.SEED),
     }
     hist = S.iloc[-(C.ZSCORE_WINDOW - 1):].to_numpy()
@@ -330,7 +374,7 @@ def forward_monte_carlo(data: Data, mods: Models, save: bool = True) -> ForwardM
     raw, summ = E.mc_sensitivity(arima.simulate, origin, hist)
     out = ForwardMC(origin, float(data.df["Z_Score"].iloc[-1]), sims,
                     pd.concat(qrows, ignore_index=True), pd.DataFrame(prows), raw, summ,
-                    {"arima": arima, "arima_mr": arima_mr, "rw": rw})
+                    {"arima": arima, "arima_mr": arima_mr, "rw": rw, "garch": garch})
     if save:
         save_table(out.quantiles, "14_mc_cuantiles_forward")
         save_table(out.probs, "15_mc_prob_reversion_forward")
@@ -450,6 +494,11 @@ def pair_summary(y: str, x: str, kind: str,
         mc = ev.mc_summary.set_index("motor")
         dm = ev.mc_crps_dm.set_index("motor")
         fhs = f"MC {main} FHS"
+        gl = mods.phases["test"].garch.label
+        gm = f"MC {gl}"
+
+        def cov(h, mod):
+            return float(m.loc[(h, mod), "cobertura_IC95"]) if (h, mod) in m.index else np.nan
         row = {
             "par": f"{y}/{x}", "tipo": kind, "n": len(data.prices),
             "beta": data.hedge.beta, "beta_origen": "a priori" if beta is not None else "OLS train",
@@ -475,6 +524,10 @@ def pair_summary(y: str, x: str, kind: str,
             "mejora_CRPS_FHS_%": dm.loc[fhs, "mejora_%"], "DMp_CRPS_FHS": dm.loc[fhs, "p_mejor_que_nulo"],
             "mejora_CRPS_ARIMA_%": dm.loc[f"MC {main}", "mejora_%"],
             "DMp_CRPS_ARIMA": dm.loc[f"MC {main}", "p_mejor_que_nulo"],
+            "GARCH": gl, "cobIC95_ARIMA_h1": cov(1, main), "cobIC95_GARCH_h1": cov(1, gl),
+            "cobIC95_ARIMA_h5": cov(5, main), "cobIC95_GARCH_h5": cov(5, gl),
+            "cob90_MC_GARCH": mc.loc[gm, "cobertura_P5_P95 (nominal 0.90)"],
+            "mejora_CRPS_GARCH_%": dm.loc[gm, "mejora_%"], "DMp_CRPS_GARCH": dm.loc[gm, "p_mejor_que_nulo"],
             "Brier_rev_ARIMA": mc.loc[f"MC {main}", "Brier_reversion"],
             "Brier_rev_RW": mc.loc["MC RW (bootstrap iid)", "Brier_reversion"],
             "freq_reversion_real": mc.loc["MC RW (bootstrap iid)", "freq_reversion_real"],
@@ -533,6 +586,10 @@ def figures_models(data: Data, mods: Models, fmc: ForwardMC) -> dict:
             pv.arima.fit_resid, f"Diagnóstico de residuos {pv.arima.label} (train)"),
         "06_residuos_arima_d0": E.plot_residual_diagnostics(
             pv.arima_mr.fit_resid, f"Diagnóstico de residuos {pv.arima_mr.label} (train)"),
+        "06b_residuos_garch": E.plot_residual_diagnostics(
+            pv.garch.std_resid, f"Residuos estandarizados {pv.garch.label} (train)"),
+        "06c_garch_volatilidad_condicional": E.plot_garch_volatility(
+            mods.phases["test"].garch, data.df["Delta_Spread"], data.labels),
     }
     for i, (name, p) in enumerate(fmc.paths.items()):
         key = f"07_mc_fan_{i}_" + "_".join(name.split()[1:]).replace("(", "").replace(")", "") \
@@ -540,8 +597,9 @@ def figures_models(data: Data, mods: Models, fmc: ForwardMC) -> dict:
         figs[key] = E.plot_mc_fan(data.S, p, fmc.origin,
                                   f"{name}: {C.MC_PATHS} trayectorias, H={C.MC_HORIZON} "
                                   f"desde {fmc.origin.date()}")
+    terminal = [f"MC {mods.spec}", f"MC {mods.spec} FHS", f"MC {fmc.models['garch'].label}"]
     figs["08_mc_distribucion_terminal"] = E.plot_mc_terminal(
-        {k: v for k, v in fmc.paths.items() if "(bootstrap iid)" not in k},
+        {k: fmc.paths[k] for k in terminal},
         f"Distribución simulada de S_(T+{C.MC_HORIZON}) desde {fmc.origin.date()}")
     figs["09_mc_convergencia"] = E.plot_mc_convergence(
         fmc.sens_raw, f"Convergencia de Monte Carlo ({mods.spec})")

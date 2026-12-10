@@ -456,12 +456,19 @@ def plot_mc_terminal(sims: dict, title: str):
     import matplotlib.pyplot as plt
 
     colors = [PALETTE["blue"], PALETTE["orange"], PALETTE["aqua"]]
+    # Eje recortado al 99 % central del conjunto: unas pocas trayectorias con
+    # colas t muy pesadas (GARCH) estirarían el eje y aplastarían el histograma.
+    pooled = np.concatenate([p[:, -1] for p in sims.values()])
+    lo, hi = np.quantile(pooled, [0.005, 0.995])
     fig, ax = plt.subplots(figsize=(9, 4))
     for (name, p), c in zip(sims.items(), colors):
-        ax.hist(p[:, -1], bins=60, density=True, histtype="step", lw=1.6, color=c, label=name)
+        term = p[:, -1]
+        ax.hist(term[(term >= lo) & (term <= hi)], bins=60, range=(lo, hi), density=True,
+                histtype="step", lw=1.6, color=c, label=name)
+    ax.set_xlim(lo, hi)
     ax.set_xlabel("S_{T+H}")
     ax.set_ylabel("Densidad")
-    ax.set_title(title)
+    ax.set_title(f"{title}\n(eje recortado al 99 % central de las trayectorias)", fontsize=10)
     ax.legend(fontsize=8)
     fig.tight_layout()
     return fig
@@ -496,16 +503,43 @@ def plot_pit(bt: pd.DataFrame, title: str):
     import matplotlib.pyplot as plt
 
     engines = list(dict.fromkeys(bt["motor"]))
-    fig, axes = plt.subplots(1, len(engines), figsize=(3.6 * len(engines), 3.2), sharey=True)
-    axes = np.atleast_1d(axes)
-    for ax, e in zip(axes, engines):
+    ncol = min(3, len(engines))
+    nrow = int(np.ceil(len(engines) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.6 * ncol, 3.0 * nrow), sharey=True,
+                             squeeze=False)
+    for ax in axes.ravel()[len(engines):]:
+        ax.set_visible(False)
+    for ax, e in zip(axes.ravel(), engines):
         ax.hist(bt.loc[bt.motor == e, "PIT"], bins=10, range=(0, 1), density=True,
                 color=PALETTE["blue"], edgecolor="white", linewidth=1)
         ax.axhline(1, color=PALETTE["ink2"], ls="--", lw=0.8)
         ax.set_title(e, fontsize=9)
         ax.set_xlabel("PIT")
-    axes[0].set_ylabel("Densidad (uniforme = calibrado)")
+    for row in axes:
+        row[0].set_ylabel("Densidad (uniforme = calibrado)")
     fig.suptitle(title, fontweight="bold")
+    fig.tight_layout()
+    return fig
+
+
+def plot_garch_volatility(garch, dS: pd.Series, labels: pd.Series):
+    """Volatilidad condicional GARCH (un paso adelante) frente al desvío móvil
+    de 60 días. Parámetros del ajuste train+validation: en test es fuera de muestra."""
+    import matplotlib.pyplot as plt
+
+    sig = np.sqrt(garch.sigma2_next)
+    roll = dS.rolling(C.ZSCORE_WINDOW).std()
+    fig, ax = plt.subplots(figsize=(10, 3.8))
+    _shade_splits(ax, labels)
+    ax.plot(sig.index, sig, color=PALETTE["blue"], lw=0.8,
+            label=f"σ_(t+1|t) {garch.label}")
+    ax.plot(roll.index, roll, color=PALETTE["orange"], lw=1.0,
+            label=f"Desvío móvil {C.ZSCORE_WINDOW} d de ΔS")
+    ax.axhline(np.sqrt(garch.sigma2_uncond), color=PALETTE["ink2"], ls="--", lw=0.8,
+               label="Volatilidad incondicional GARCH")
+    ax.set_ylabel("Volatilidad diaria de ΔS")
+    ax.set_title(f"Volatilidad condicional {garch.label} (ajuste hasta {garch.fit_end.date()})")
+    ax.legend(loc="upper left", fontsize=8)
     fig.tight_layout()
     return fig
 
